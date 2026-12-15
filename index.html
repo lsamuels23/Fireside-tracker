@@ -2147,11 +2147,12 @@ function exportPDF() {
       ${showJob ? '<th>Job</th>' : ''}<th>Type</th><th>Trade</th><th>Location/ Level</th><th>Room</th><th class="task">Task</th><th>Notes</th><th>Contact</th><th>Subcontractor</th><th>Due</th><th>Status</th>
     </tr>`;
 
-  // Per project column widths (%), shared by every project. Trade was cut by a third and the
-  // difference given to Task. A column only grows past its share when a single word won't fit.
-  // The first (blank) column is sized by .sq below, so its cells are square on a one-line row.
-  const PROJECT_COLS = '<colgroup><col>' + [6.5, 6.2, 8.8, 8.8, 42.1, 5.2, 6, 9.2, 3.5, 3.7]
-    .map(w => `<col style="width:${w}%">`).join('') + '</colgroup>';
+  // Per project column widths, shared by every project, in a fixed-layout table so the page
+  // width can't reshuffle them: on paper the same as on screen. Each % fits its header and its
+  // usual words at print size; Task (null) takes whatever is left. The first (blank) column is
+  // 31px, so its cells are square on a one-line row.
+  const PROJECT_COLS = '<colgroup><col style="width:31px">' + [7.6, 7.4, 7.9, 7.6, null, 9.5, 6.5, 11, 5.6, 6.2]
+    .map(w => w ? `<col style="width:${w}%">` : '<col>').join('') + '</colgroup>';
 
   // Per project: every project sits in one table, so the columns line up from project to project.
   // Task is the only column that wraps, so it takes the spare width; the rest fit their text.
@@ -2165,7 +2166,10 @@ function exportPDF() {
     : `<table><thead>${headRow(true)}</thead><tbody>${rowsFor(list, true)}</tbody></table>`;
 
   const win = window.open('', '_blank');
-  win.document.write(`<!DOCTYPE html><html><head><title>Fireside Checklist</title>
+  // The browser offers the page title as the PDF's file name: today's date first, YYMMDD
+  const now = new Date(), two = n => String(n).padStart(2, '0');
+  const fileStamp = two(now.getFullYear() % 100) + two(now.getMonth() + 1) + two(now.getDate());
+  win.document.write(`<!DOCTYPE html><html><head><title>${fileStamp}_Fireside Checklist</title>
   <style>
     body { font-family: Arial, sans-serif; font-size: 12pt; padding: 24px; color: #111; }
     h1 { font-size: 18pt; margin-bottom: 4px; }
@@ -2181,7 +2185,13 @@ function exportPDF() {
     .projects td.type { white-space: nowrap !important; }   /* "Punch List" stays on one line */
     th { background: #f0f2f5; padding: 7px 10px; border: 1px solid #ccc; text-align: left; font-size: 9pt; text-transform: uppercase; letter-spacing: .8px; }
     td { font-size: 12pt; }
-    .projects { margin-top: 22px; }
+    .projects { margin-top: 22px; table-layout: fixed; }
+    .projects td { overflow-wrap: break-word; }   /* only an over-long single word breaks */
+    /* A printed page is about half a screen wide: slightly smaller text keeps Task wide on paper */
+    @media print {
+      .projects td:not(.sq) { font-size: 10pt; padding: 5px 6px !important; }
+      .projects th:not(.sq):not(.project-title) { font-size: 7.5pt; letter-spacing: .4px; padding: 6px; }
+    }
     .projects th.project-title { font-size: 15pt; background: #d9d9d9; padding: 6px 12px; text-transform: none; letter-spacing: 0; }
     .projects tr.gap td { height: 22px; padding: 0; border: none; }
     .projects tr { break-inside: avoid; page-break-inside: avoid; }
