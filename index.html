@@ -248,6 +248,22 @@
   .btn-edit:hover { color:#3b82f6; }
   .btn-export { background:#2d6a4f; color:#fff; border:none; border-radius:6px; padding:8px 16px; font-size:13px; font-weight:600; cursor:pointer; margin-left:auto; display:block; margin-bottom:12px; }
   .btn-export:hover { background:#1b4332; }
+
+  /* Print options: a dropdown of switches beside Export Checklist PDF */
+  .export-actions { display:flex; align-items:center; gap:10px; }
+  .podrop { position:relative; }
+  .btn-printopts { display:inline-flex; align-items:center; padding:8px 14px; border-radius:6px; border:1px solid #ccd7dd; background:#fff; color:#1a1a2e; font-size:13px; font-weight:500; cursor:pointer; white-space:nowrap; }
+  .btn-printopts:hover { background:#f5f8fa; border-color:#9aa9b2; }
+  .btn-printopts[aria-expanded="true"] { background:#e2eef4; color:#0e4560; }
+  .printopts { position:absolute; right:0; top:calc(100% + 6px); z-index:30; display:flex; flex-direction:column; gap:14px; padding:14px 18px 14px 14px; border:1px solid #ccd7dd; border-radius:8px; background:#fff; box-shadow:0 1px 2px rgba(19,32,41,.07), 0 8px 24px rgba(19,32,41,.08); white-space:nowrap; }
+  .printopts[hidden] { display:none; }
+  .printopts .po { position:relative; display:flex; align-items:center; gap:12px; font-size:14px; font-weight:500; color:#1a1a2e; cursor:pointer; }
+  .printopts .po input { position:absolute; opacity:0; width:1px; height:1px; }
+  .printopts .tog { position:relative; flex:none; width:34px; height:20px; border-radius:999px; background:#ccd7dd; transition:background .15s; }
+  .printopts .tog::after { content:""; position:absolute; left:3px; top:3px; width:14px; height:14px; border-radius:50%; background:#fff; box-shadow:0 1px 2px rgba(0,0,0,.2); transition:transform .15s; }
+  .printopts input:checked + .tog { background:#156082; }
+  .printopts input:checked + .tog::after { transform:translateX(14px); }
+  .printopts input:focus-visible + .tog { outline:2px solid #156082; outline-offset:2px; }
   .sync-status { display:none; position:fixed; left:50%; bottom:16px; transform:translateX(-50%); z-index:600; max-width:calc(100vw - 32px); padding:10px 16px; border-radius:8px; font-size:13px; font-weight:600; box-shadow:0 2px 10px rgba(0,0,0,.15); }
   .sync-status.show { display:block; }
   .sync-status.warn { background:#fff3e0; color:#e65100; border:1px solid #ffcc80; }
@@ -405,7 +421,15 @@
   <div class="card">
     <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px">
       <div class="card-title" style="margin-bottom:0">Tasks</div>
-      <button class="btn-export" style="margin:0" onclick="exportPDF()">Export Checklist PDF</button>
+      <div class="export-actions">
+        <div class="podrop">
+          <button type="button" class="btn-printopts" id="btn-printopts" aria-expanded="false" aria-controls="printopts" onclick="togglePrintOpts(event)">Print options</button>
+          <div class="printopts" id="printopts" hidden onchange="savePrintOpts()">
+            <label class="po"><input type="checkbox" role="switch" id="po-perproject"><span class="tog"></span>Per project</label>
+          </div>
+        </div>
+        <button class="btn-export" style="margin:0" onclick="exportPDF()">Export Checklist PDF</button>
+      </div>
     </div>
     <div class="table-scroll">
     <table class="tasks-table">
@@ -2044,30 +2068,101 @@ document.getElementById('edit-modal').addEventListener('click', function(e) {
   if (e.target === this) closeEditModal();
 });
 
+// ─── PRINT OPTIONS ───────────────────────────────────────────────────────────
+// Switches that change what Export Checklist PDF prints; remembered in this browser.
+
+let printOpts = Object.assign({ perProject: false }, load('fs_print_opts', {}));
+document.getElementById('po-perproject').checked = !!printOpts.perProject;
+
+function showPrintOpts(open) {
+  document.getElementById('printopts').hidden = !open;
+  document.getElementById('btn-printopts').setAttribute('aria-expanded', open);
+}
+function togglePrintOpts(e) {
+  e.stopPropagation();
+  showPrintOpts(document.getElementById('printopts').hidden);
+}
+function savePrintOpts() {
+  printOpts.perProject = document.getElementById('po-perproject').checked;
+  storeLocal('fs_print_opts', printOpts);
+}
+// a dropdown: closes on a click anywhere else or on Escape
+document.addEventListener('click', e => {
+  if (!document.getElementById('printopts').hidden && !e.target.closest('.podrop')) showPrintOpts(false);
+});
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && !document.getElementById('printopts').hidden) {
+    showPrintOpts(false);
+    document.getElementById('btn-printopts').focus();
+  }
+});
+
 // ─── EXPORT PDF ──────────────────────────────────────────────────────────────
+
+const jobShort = l => { const o = PRESET_JOBS.find(j => j.label === l); return o ? o.id : l; };
+
+// Per project: one group per job, in the job list's order, then any typed-in jobs A–Z,
+// then tasks with no job. A task on several jobs appears under each of them.
+// With a Job filter on, only the filtered jobs get a group.
+function groupTasksByProject(list) {
+  const groups = new Map();
+  list.forEach(t => {
+    let jobs = t.jobs || [];
+    if (jobFilter.length) jobs = jobs.filter(j => jobFilter.includes(j));
+    if (!jobs.length) jobs = [''];
+    jobs.forEach(j => { if (!groups.has(j)) groups.set(j, []); groups.get(j).push(t); });
+  });
+  const rank = j => { if (!j) return Infinity; const i = PRESET_JOBS.findIndex(p => p.label === j); return i < 0 ? PRESET_JOBS.length : i; };
+  return [...groups.keys()]
+    .sort((a, b) => rank(a) - rank(b) || a.localeCompare(b))
+    .map(j => ({ job: j, title: j ? `Project: ${j}` : 'No project', tasks: groups.get(j) }));
+}
 
 function exportPDF() {
   const list = visibleTasks();
   const summary = viewSummary(captureView());
   const statusLabel = s => s === 'completed' ? 'Done' : s === 'in-progress' ? 'In Progress' : 'Open';
 
-  const rows = list.map(t => {
-    const jobs = (t.jobs||[]).map(l => { const o = PRESET_JOBS.find(j=>j.label===l); return o?o.id:l; }).join(', ') || '—';
+  // showJob: off in a project group, where the header already names the project
+  const rowsFor = (tasks, showJob) => tasks.map(t => {
+    const jobs = (t.jobs||[]).map(jobShort).join(', ') || '';
     return `<tr>
-      <td style="width:22px;border:1px solid #ccc;text-align:center"> </td>
-      <td style="padding:6px 10px;border:1px solid #ccc;white-space:nowrap">${esc(jobs)}</td>
-      <td style="padding:6px 10px;border:1px solid #ccc;white-space:nowrap">${esc(t.type)||'—'}</td>
-      <td style="padding:6px 10px;border:1px solid #ccc;white-space:nowrap">${esc(t.trade)||'—'}</td>
-      <td style="padding:6px 10px;border:1px solid #ccc;white-space:nowrap">${esc(t.location)||'—'}</td>
-      <td style="padding:6px 10px;border:1px solid #ccc;white-space:nowrap">${esc(t.room)||'—'}</td>
-      <td style="padding:6px 10px;border:1px solid #ccc">${esc(t.task)||'—'}</td>
-      <td style="padding:6px 10px;border:1px solid #ccc;white-space:pre-wrap">${esc(t.notes)||'—'}</td>
-      <td style="padding:6px 10px;border:1px solid #ccc;white-space:nowrap">${esc(t.contact)||'—'}</td>
-      <td style="padding:6px 10px;border:1px solid #ccc;white-space:nowrap">${esc(t.subcontractor)||'—'}</td>
-      <td style="padding:6px 10px;border:1px solid #ccc;white-space:nowrap">${t.due ? fmtDate(t.due) : '—'}</td>
+      <td class="sq" style="border:1px solid #ccc"> </td>
+      ${showJob ? `<td style="padding:6px 10px;border:1px solid #ccc;white-space:nowrap">${esc(jobs)}</td>` : ''}
+      <td class="type" style="padding:6px 10px;border:1px solid #ccc;white-space:nowrap">${esc(t.type)||''}</td>
+      <td style="padding:6px 10px;border:1px solid #ccc;white-space:nowrap">${esc(t.trade)||''}</td>
+      <td style="padding:6px 10px;border:1px solid #ccc;white-space:nowrap">${esc(t.location)||''}</td>
+      <td style="padding:6px 10px;border:1px solid #ccc;white-space:nowrap">${esc(t.room)||''}</td>
+      <td class="task" style="padding:6px 10px;border:1px solid #ccc;font-weight:700">${esc(t.task)||''}</td>
+      <td style="padding:6px 10px;border:1px solid #ccc;white-space:pre-wrap">${esc(t.notes)||''}</td>
+      <td style="padding:6px 10px;border:1px solid #ccc;white-space:nowrap">${esc(t.contact)||''}</td>
+      <td style="padding:6px 10px;border:1px solid #ccc;white-space:nowrap">${esc(t.subcontractor)||''}</td>
+      <td style="padding:6px 10px;border:1px solid #ccc;white-space:nowrap">${t.due ? fmtDate(t.due) : ''}</td>
       <td style="padding:6px 10px;border:1px solid #ccc;white-space:nowrap">${statusLabel(t.status)}</td>
     </tr>`;
   }).join('');
+
+  const headRow = showJob => `<tr>
+      <th class="sq"></th>
+      ${showJob ? '<th>Job</th>' : ''}<th>Type</th><th>Trade</th><th>Location/ Level</th><th>Room</th><th class="task">Task</th><th>Notes</th><th>Contact</th><th>Subcontractor</th><th>Due</th><th>Status</th>
+    </tr>`;
+
+  // Per project column widths (%), shared by every project. Trade was cut by a third and the
+  // difference given to Task. A column only grows past its share when a single word won't fit.
+  // The first (blank) column is sized by .sq below, so its cells are square on a one-line row.
+  const PROJECT_COLS = '<colgroup><col>' + [6.5, 6.2, 8.8, 8.8, 42.1, 5.2, 6, 9.2, 3.5, 3.7]
+    .map(w => `<col style="width:${w}%">`).join('') + '</colgroup>';
+
+  // Per project: every project sits in one table, so the columns line up from project to project.
+  // Task is the only column that wraps, so it takes the spare width; the rest fit their text.
+  const body = printOpts.perProject
+    ? `<table class="projects">${PROJECT_COLS}${groupTasksByProject(list).map((g, i) => `<tbody class="project">
+        ${i ? '<tr class="gap"><td colspan="11"></td></tr>' : ''}
+        <tr><th class="project-title" colspan="11">${esc(g.title)}</th></tr>
+        ${headRow(false)}
+        ${rowsFor(g.tasks, false)}
+      </tbody>`).join('')}</table>`
+    : `<table><thead>${headRow(true)}</thead><tbody>${rowsFor(list, true)}</tbody></table>`;
 
   const win = window.open('', '_blank');
   win.document.write(`<!DOCTYPE html><html><head><title>Fireside Checklist</title>
@@ -2076,8 +2171,21 @@ function exportPDF() {
     h1 { font-size: 18pt; margin-bottom: 4px; }
     p { color: #666; font-size: 10pt; margin-bottom: 16px; }
     table { border-collapse: collapse; width: 100%; }
+    /* Task keeps at least 30% of the width; on a narrow page the other columns wrap at spaces (never mid-word) */
+    th.task, td.task { width: 30%; }
+    @media (max-width: 1300px) { td, th { white-space: normal !important; } }
+    .projects th.task, .projects td.task { width: auto; }
+    .projects td, .projects th { white-space: normal !important; }
+    /* first column: as wide as a one-line row is tall (12pt line + 6px padding top and bottom + border) */
+    th.sq, td.sq { width: 31px; min-width: 31px; max-width: 31px; padding: 0 !important; box-sizing: border-box; }
+    .projects td.type { white-space: nowrap !important; }   /* "Punch List" stays on one line */
     th { background: #f0f2f5; padding: 7px 10px; border: 1px solid #ccc; text-align: left; font-size: 9pt; text-transform: uppercase; letter-spacing: .8px; }
     td { font-size: 12pt; }
+    .projects { margin-top: 22px; }
+    .projects th.project-title { font-size: 15pt; background: #d9d9d9; padding: 6px 12px; text-transform: none; letter-spacing: 0; }
+    .projects tr.gap td { height: 22px; padding: 0; border: none; }
+    .projects tr { break-inside: avoid; page-break-inside: avoid; }
+    .projects th { break-after: avoid; page-break-after: avoid; }
     @media print { body { padding: 0; } }
     @page { @bottom-right { content: "Page " counter(page) " of " counter(pages); font-family: Arial, sans-serif; font-size: 9pt; color: #666; } }
   </style></head><body>
@@ -2085,13 +2193,7 @@ function exportPDF() {
   <p>Exported ${new Date().toLocaleDateString('en-US',{month:'long',day:'numeric',year:'numeric'})} · ${list.length} task${list.length!==1?'s':''}
   <br><b>Filters:</b> ${esc(summary.filters)}
   <br><b>Sort:</b> ${esc(summary.sort)}</p>
-  <table>
-    <thead><tr>
-      <th style="width:22px"></th>
-      <th>Job</th><th>Type</th><th>Trade</th><th>Location/ Level</th><th>Room</th><th>Task</th><th>Notes</th><th>Contact</th><th>Subcontractor</th><th>Due</th><th>Status</th>
-    </tr></thead>
-    <tbody>${rows}</tbody>
-  </table>
+  ${body}
   <script>window.onload=()=>window.print()<\/script>
   </body></html>`);
   win.document.close();
